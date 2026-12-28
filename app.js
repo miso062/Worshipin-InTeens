@@ -6,10 +6,10 @@
   // ---------- 주차 (첫 주 월요일에서 계산) ----------
   const dayOf = (n, plus = 0) => { const [y, m, d] = start.split("-").map(Number); return new Date(y, m - 1, d + 7 * (n - 1) + plus); };
   const md = (d) => `${d.getMonth() + 1}.${d.getDate()}`;
-  // 주일 날짜를 기준으로, 그해 첫 주일이 있는 주를 W1로 셉니다.
-  const weekNo = (n) => { const d = dayOf(n, 6); return Math.ceil(Math.round((d - new Date(d.getFullYear(), 0, 0)) / 86400000) / 7); };
+  // 해마다 첫 월요일이 있는 주를 W1로 셉니다.
+  const weekNo = (n) => { const d = dayOf(n); return Math.ceil(Math.round((d - new Date(d.getFullYear(), 0, 0)) / 86400000) / 7); };
   const sunday = (n) => { const d = dayOf(n, 6); return `${d.getMonth() + 1}월 ${d.getDate()}일 주일`; };
-  const weekInfo = (n) => `${dayOf(n, 6).getFullYear()}년 W${weekNo(n)}, ${md(dayOf(n))} ~ ${md(dayOf(n, 6))}`;
+  const weekInfo = (n) => `${dayOf(n).getFullYear()}년 W${weekNo(n)}, ${md(dayOf(n))} ~ ${md(dayOf(n, 6))}`;
   // 가장 최근 주일이 있는 주. 토요일까지는 지난 주일이 열리고, 주일이 되면 넘어갑니다.
   const thisWeek = () => weeks.filter((n) => dayOf(n, 6) <= new Date()).pop() || weeks[0];
 
