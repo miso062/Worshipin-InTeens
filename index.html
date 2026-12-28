@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#ffffff">
+<title>인틴즈 출석부</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section id="login" class="login" hidden>
+  <div class="login-card">
+    <img src="logo.svg" alt="예배인교회" width="116" height="92">
+    <h1><b>IN-TEENS</b>출석부</h1>
+    <form id="loginForm">
+      <label for="code">접속 코드</label>
+      <input id="code" type="password" autocomplete="current-password" required>
+      <label class="check"><input id="remember" type="checkbox"> 이 기기에서 로그인 유지</label>
+      <button class="primary" type="submit">들어가기</button>
+    </form>
+    <p id="loginError" class="error" role="alert"></p>
+    <p id="demoLogin" hidden>시트 연결 전 데모예요.<br>교역자 코드 <b>1111</b>, 교사 코드 <b>2222</b></p>
+  </div>
+</section>
+
+<div id="app" hidden>
+  <header>
+    <img src="logo.svg" alt="예배인교회" width="46" height="36">
+    <strong><b>IN-TEENS</b> 출석부</strong>
+    <span id="who"></span>
+    <button id="openSettings" hidden>학생 설정</button>
+    <button id="reload" aria-label="새로고침" title="새로고침"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/></svg></button>
+    <button id="logout">나가기</button>
+  </header>
+  <main>
+    <div class="datebar">
+      <div><select id="week" aria-label="주차 선택"></select><p id="weekSub"></p></div>
+      <button id="prev" aria-label="이전 주"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button id="next" aria-label="다음 주"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+    <div id="overview"></div>
+    <div id="filters" class="filters"></div>
+    <div id="list"></div>
+    <p id="demoBar" class="demo" hidden>데모 화면이에요. 이름과 내용은 모두 가상이고, 저장해도 페이지를 새로 열면 사라져요.</p>
+  </main>
+</div>
+
+<dialog id="dialog" aria-labelledby="dName">
+  <form id="recordForm">
+    <div class="dhead">
+      <div><div class="nameline"><h2 id="dName"></h2><span id="dInfo"></span></div><p id="dState" class="state" role="status"></p></div>
+      <button type="button" id="dClose" class="close">닫기</button>
+    </div>
+    <h3 id="dMeta"></h3>
+    <div class="seg" id="dStatus" role="group" aria-label="출석"></div>
+    <label for="dPrayer">기도제목</label>
+    <textarea id="dPrayer" class="prayer" rows="3" maxlength="2000" placeholder="함께 기도할 내용을 적어주세요"></textarea>
+    <label for="dNote">특이사항</label>
+    <textarea id="dNote" class="note" rows="3" maxlength="2000" placeholder="기억해 둘 일을 적어주세요"></textarea>
+  </form>
+  <section class="past"><h3>지난 기록</h3><div id="dHistory"></div></section>
+</dialog>
+<dialog id="settings" aria-labelledby="sTitle">
+  <div id="settingsForm">
+    <div class="dhead">
+      <div><h2 id="sTitle">학생 설정</h2><p id="sState" class="state" role="status"></p></div>
+      <button type="button" id="sClose" class="close">닫기</button>
+    </div>
+    <form id="addForm"><input id="sName" maxlength="20" autocomplete="off" placeholder="새 학생 이름" aria-label="새 학생 이름"><button class="primary" id="sAdd">추가</button></form>
+    <ul id="sList"></ul>
+  </div>
+</dialog>
+
+<dialog id="digest" aria-labelledby="gTitle">
+  <div class="dhead">
+    <div><h2 id="gTitle"></h2><p id="gMeta"></p></div>
+    <button type="button" id="gClose" class="close">닫기</button>
+  </div>
+  <div class="seg" id="gTabs" role="group" aria-label="볼 내용"></div>
+  <ul id="gList"></ul>
+</dialog>
+<div id="toast" role="status"></div>
+
+<script src="config.js"></script>
+<script src="demo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
