@@ -19,6 +19,7 @@
   const KEY = isDemo ? "inteens-demo" : "inteens-code";
   const WEEK_KEY = "inteens-week"; // 새로고침해도 보던 주를 유지 (그날 하루만)
   const VIEW_KEY = "inteens-view"; // 열어 둔 창, 필터, 검색어, 스크롤 위치
+  const DATA_KEY = "inteens-data"; // 새로고침 직후 바로 보여 줄 내용 (탭을 닫거나 나가면 지워짐)
   const api = isDemo ? window.createDemoApi() : async (action, code, data) => {
     let body;
     try {
@@ -31,7 +32,7 @@
     } catch {
       throw new Error("시트에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.");
     }
-    if (!body.ok) throw Object.assign(new Error(body.error), { auth: body.auth, sameName: body.sameName });
+    if (!body.ok) throw Object.assign(new Error(body.error), { auth: body.auth, server: true, sameName: body.sameName });
     return body;
   };
 
@@ -39,7 +40,9 @@
   let code = "", role = "", start = "", weeks = [], students = [], records = new Map();
   let week = 0, filter = "all", query = "";
   let current = null, draftStatus = "";
-  const pending = new Set();
+  const jobs = new Map(); // 아직 서버에 저장되지 않은 기록
+  const savedAt = new Map(); // 기록별로 저장이 끝난 시각
+  let studentsRev = 0; // 학생 설정을 쓸 때마다 늘어남
   const keyOf = (id, w) => id + "|" + w;
   const EMPTY = { status: "", prayer: "", note: "" };
   const rec = (id, w = week) => records.get(keyOf(id, w)) || EMPTY;
@@ -55,13 +58,27 @@
   };
 
   let toastTimer;
-  const toast = (msg) => { $("toast").textContent = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => ($("toast").textContent = ""), 3500); };
+  const toast = (msg, stay = false) => { $("toast").textContent = msg; clearTimeout(toastTimer); if (!stay) toastTimer = setTimeout(() => ($("toast").textContent = ""), 3500); };
 
   // ---------- 로그인 ----------
   async function load(c) {
+    const since = performance.now(), rev = studentsRev, refreshing = !!role;
     const data = await api("load", c);
+    if (refreshing && code !== c) return; // 불러오는 사이에 나간 경우
+    // 불러오는 사이에 저장한 기록과 고치고 있는 학생 정보는 화면의 것이 더 새것입니다.
+    const newer = [...savedAt].filter(([key, at]) => at >= since && records.has(key)).map(([key]) => [key, records.get(key)]);
+    if (refreshing && ($("settings").open || rev !== studentsRev)) data.students = students;
+    apply(c, data, newer);
+  }
+  const snapshot = () => JSON.stringify([role, start, weeks, students, [...records]]);
+  function apply(c, data, newer = []) {
+    const before = snapshot();
     code = c; role = data.role; start = data.start; weeks = data.weeks; students = data.students;
-    records = new Map(data.records.map((r) => [keyOf(r.studentId, r.week), r]));
+    records = new Map([...data.records.map((r) => [keyOf(r.studentId, r.week), r]), ...newer]);
+    for (const [key, job] of jobs) {
+      if (students.some((s) => s.id === job.id)) overlay(key, job);
+      else { clearTimeout(job.timer); jobs.delete(key); showJobs(); }
+    }
     if (!week) {
       const [day, saved] = (sessionStorage.getItem(WEEK_KEY) || "").split("|");
       if (day === new Date().toDateString()) week = Number(saved);
@@ -70,10 +87,11 @@
     $("login").hidden = true; $("app").hidden = false; $("demoBar").hidden = !isDemo;
     $("who").textContent = role;
     $("openSettings").hidden = role !== "교역자";
-    render();
+    if (snapshot() !== before) { render(); syncDialog(); }
   }
   function logout(msg = "") {
-    localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); sessionStorage.removeItem(WEEK_KEY); sessionStorage.removeItem(VIEW_KEY);
+    localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); sessionStorage.removeItem(WEEK_KEY); sessionStorage.removeItem(VIEW_KEY); sessionStorage.removeItem(DATA_KEY);
+    jobs.forEach((job) => clearTimeout(job.timer)); jobs.clear(); savedAt.clear(); toast("");
     code = ""; role = ""; week = 0; students = []; records.clear(); filter = "all"; query = "";
     ["dialog", "digest", "settings"].forEach((id) => { if ($(id).open) $(id).close(); });
     $("gList").replaceChildren(); $("sList").replaceChildren();
@@ -93,24 +111,65 @@
     } catch (err) { $("loginError").textContent = err.message; }
     btn.disabled = false; btn.textContent = "들어가기";
   };
-  $("logout").onclick = () => logout();
-  $("reload").onclick = async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    try { await load(code); toast("최신 내용을 불러왔습니다."); } catch (err) { fail(err); }
-    btn.disabled = false;
-  };
+  $("logout").onclick = () => { if ((!jobs.size && !dirty()) || confirm("아직 저장하지 못한 기록이 있습니다. 그래도 나갈까요?")) logout(); };
+  async function refresh(done = "") {
+    $("reload").disabled = true;
+    try { await load(code); if (done && role) toast(done); } catch (err) { if (role) fail(err); }
+    $("reload").disabled = false;
+  }
+  $("reload").onclick = () => refresh("최신 내용을 불러왔습니다.");
   const fail = (err) => (err.auth ? logout(err.message) : toast(err.message));
 
   // ---------- 저장: 바뀐 항목(patch)만 보냄 ----------
-  async function save(studentId, w, patch) {
-    const { record } = await api("save", code, { studentId, week: w, patch });
-    records.set(keyOf(studentId, w), record);
+  // 화면에 먼저 반영하고 뒤에서 저장합니다. 실패하면 성공할 때까지 다시 시도합니다.
+  const overlay = (key, job) => records.set(key, { ...EMPTY, ...records.get(key), studentId: job.id, week: job.week, ...job.sending, ...job.patch });
+  function save(id, w, patch) {
+    const key = keyOf(id, w), job = jobs.get(key) || { id, week: w, patch: {}, sending: null, error: "" };
+    Object.assign(job.patch, patch);
+    jobs.set(key, job); overlay(key, job);
+    renderAll();
+    send(key, job);
+  }
+  // 같은 기록은 순서가 뒤바뀌지 않게 하나씩, 다른 기록끼리는 동시에 보냅니다.
+  async function send(key, job) {
+    if (job.sending) return;
+    clearTimeout(job.timer);
+    while (Object.keys(job.patch).length) {
+      job.sending = job.patch; job.patch = {};
+      showJobs();
+      try {
+        const { record } = await api("save", code, { studentId: job.id, week: job.week, patch: job.sending });
+        if (jobs.get(key) !== job) return;
+        const shown = JSON.stringify({ ...EMPTY, ...rec(job.id, job.week), ...job.patch }), next = { ...record, ...job.patch };
+        records.set(key, next); savedAt.set(key, performance.now());
+        job.sending = null; job.error = "";
+        if (["status", "prayer", "note"].some((k) => JSON.parse(shown)[k] !== next[k])) { renderAll(); syncDialog(); }
+      } catch (err) {
+        if (jobs.get(key) !== job) return;
+        if (err.auth) return logout(err.message);
+        const first = !job.error;
+        job.patch = { ...job.sending, ...job.patch }; job.sending = null; job.error = err.message;
+        job.timer = setTimeout(() => send(key, job), 8000);
+        showJobs();
+        if (err.server && first) refresh(); // 제거된 학생이면 목록에서 빠지면서 정리됩니다.
+        return;
+      }
+    }
+    jobs.delete(key);
+    showJobs();
+  }
+  let failing = false;
+  function showJobs() {
+    const bad = [...jobs.values()].some((job) => job.error);
+    if (bad) toast("저장하지 못한 기록이 있어요. 다시 시도하고 있어요.", true);
+    else if (failing) toast("모두 저장했습니다.");
+    failing = bad;
+    showDialogState();
   }
 
   // ---------- 화면 ----------
-  const segHtml = (value, attrs, disabled) => STATUSES.map((s) =>
-    `<button type="button" ${attrs} data-status="${s}" aria-pressed="${s === value}" class="${s}" ${disabled ? "disabled" : ""}>${s}</button>`).join("");
+  const segHtml = (value, attrs) => STATUSES.map((s) =>
+    `<button type="button" ${attrs} data-status="${s}" aria-pressed="${s === value}" class="${s}">${s}</button>`).join("");
   const tag = (s) => `<span class="tag ${esc(s)}">${esc(s) || "미입력"}</span>`;
   const box = (title, text) => text ? `<div class="box"><em>${title}</em>${esc(text)}</div>` : "";
   // 교사 목록에는 입력 여부만 표시하고, 내용은 상세 화면에서 봅니다.
@@ -133,7 +192,9 @@
   function renderAll() {
     renderOverview();
     if (isPastor()) renderFilters();
+    const { id, status, open } = $("list").contains(document.activeElement) ? document.activeElement.dataset : {};
     renderList();
+    if (id || open) [...$("list").querySelectorAll("button")].find((x) => x.dataset.id === id && x.dataset.status === status && x.dataset.open === open)?.focus({ preventScroll: true });
   }
 
   // 주별 출석 꺾은선. 세로축은 0명~전체 인원, 아무것도 입력하지 않은 주는 선을 끊습니다.
@@ -203,8 +264,17 @@
     prayer: ["기도제목", (r) => r.prayer], note: ["특이사항", (r) => r.note],
   };
   function renderFilters() {
-    $("filters").innerHTML = Object.entries(FILTERS).map(([k, [t, test]]) =>
-      `<button data-filter="${k}" aria-pressed="${k === filter}">${t}<b>${students.filter((s) => test(rec(s.id))).length}</b></button>`).join("") +
+    const countIn = (k) => students.filter((s) => FILTERS[k][1](rec(s.id))).length;
+    if ($("q")) { // 이름을 입력하는 중에도 끊기지 않게 숫자만 바꿉니다.
+      $("filters").querySelectorAll("[data-filter]").forEach((b) => {
+        b.setAttribute("aria-pressed", b.dataset.filter === filter);
+        b.querySelector("b").textContent = countIn(b.dataset.filter);
+      });
+      if ($("q").value.trim() !== query) $("q").value = query;
+      return;
+    }
+    $("filters").innerHTML = Object.entries(FILTERS).map(([k, [t]]) =>
+      `<button data-filter="${k}" aria-pressed="${k === filter}">${t}<b>${countIn(k)}</b></button>`).join("") +
       `<input id="q" type="search" placeholder="이름 찾기" aria-label="이름 찾기" value="${esc(query)}">`;
     $("q").oninput = (e) => { query = e.target.value.trim(); renderList(); };
   }
@@ -226,7 +296,7 @@
         const r = rec(s.id), id = esc(s.id);
         return `<li><button class="kid" data-open="${id}"><span>${who(s)}
           <span class="memo">${marks(r) || "기록 쓰기"}</span></span></button>
-          <div class="seg" role="group" aria-label="${esc(s.name)} 출석">${segHtml(r.status, `data-id="${id}"`, pending.has(s.id))}</div></li>`;
+          <div class="seg" role="group" aria-label="${esc(s.name)} 출석">${segHtml(r.status, `data-id="${id}"`)}</div></li>`;
       }).join("")}</ul>`;
       return;
     }
@@ -240,26 +310,13 @@
     }).join("")}</tbody></table></div>`;
   }
 
-  $("list").onclick = async (e) => {
+  $("list").onclick = (e) => {
     const open = e.target.closest("[data-open]");
     if (open) return openDialog(open.dataset.open);
     const b = e.target.closest("[data-status]");
     if (!b) return;
     const { id, status } = b.dataset;
-    const w = week, key = keyOf(id, w), before = records.get(key);
-    const next = rec(id, w).status === status ? "" : status; // 다시 누르면 취소
-    // 화면에 먼저 반영하고, 저장에 실패하면 되돌립니다.
-    records.set(key, { ...EMPTY, ...before, studentId: id, week: w, status: next });
-    pending.add(id); renderAll();
-    try { await save(id, w, { status: next }); } catch (err) {
-      before ? records.set(key, before) : records.delete(key);
-      fail(err);
-    }
-    pending.delete(id);
-    if (!role) return;
-    const hadFocus = document.activeElement === document.body;
-    renderAll();
-    if (hadFocus) [...document.querySelectorAll("[data-status]")].find((x) => x.dataset.id === id && x.dataset.status === status)?.focus({ preventScroll: true });
+    save(id, week, { status: rec(id).status === status ? "" : status }); // 다시 누르면 취소
   };
 
   // ---------- 주차 이동 ----------
@@ -304,12 +361,12 @@
   // ---------- 기록 창 ----------
   function openDialog(id) {
     const s = students.find((x) => x.id === id), r = rec(id);
-    current = { id, week, before: { ...EMPTY, ...r } };
+    current = { id, week, before: { ...EMPTY, ...r }, touched: false };
     draftStatus = r.status;
     $("dName").textContent = s.name;
     $("dMeta").textContent = `${sunday(week)} 기록`;
     $("dInfo").textContent = [s.grade, s.gender, s.birthday && `생일 ${s.birthday.replace("-", "월 ")}일`].filter(Boolean).join(" · ");
-    $("dPrayer").value = r.prayer; $("dNote").value = r.note; recordSaver.reset();
+    $("dPrayer").value = r.prayer; $("dNote").value = r.note; showDialogState();
     drawStatus();
     const past = history(id).filter((x) => x.week !== week && (x.status || x.prayer || x.note));
     $("dHistory").innerHTML = past.length ? past.map((x) => `<div class="hist"><div>${sunday(x.week)}${tag(x.status)}</div>
@@ -320,32 +377,50 @@
   const drawStatus = () => { $("dStatus").innerHTML = segHtml(draftStatus, ""); };
   $("dStatus").onclick = (e) => {
     const s = e.target.dataset.status;
-    if (s) { draftStatus = draftStatus === s ? "" : s; drawStatus(); recordSaver.flush(); }
+    if (s) { draftStatus = draftStatus === s ? "" : s; drawStatus(); commit(); }
   };
   const changes = () => {
     const now = { status: draftStatus, prayer: $("dPrayer").value.trim(), note: $("dNote").value.trim() };
     return Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== current.before[k]));
   };
-  const recordSaver = autosaver($("dState"),
-    () => { const p = current && changes(); return p && Object.keys(p).length ? p : null; },
-    async (patch) => { const c = current; await save(c.id, c.week, patch); Object.assign(c.before, patch); });
-  ["dPrayer", "dNote"].forEach((id) => {
-    $(id).oninput = () => recordSaver.schedule(1500);
-    $(id).onchange = () => recordSaver.flush(); // 입력 칸을 벗어날 때
-  });
-  $("dialog").addEventListener("close", () => { recordSaver.stop(); current = null; });
-  async function closeDialog() {
-    const c = current;
-    const ok = await recordSaver.flush();
-    if (current !== c || !$("dialog").open) return;
-    if (ok || confirm("아직 저장하지 못한 내용이 있습니다. 그래도 닫을까요?")) $("dialog").close();
+  const dirty = () => !!current && Object.keys(changes()).length > 0;
+  let typing;
+  function commit() {
+    clearTimeout(typing);
+    if (!dirty()) return;
+    const patch = changes();
+    Object.assign(current.before, patch); current.touched = true;
+    save(current.id, current.week, patch);
   }
+  function showDialogState() {
+    if (!current) return;
+    const job = jobs.get(keyOf(current.id, current.week));
+    $("dState").textContent = job ? job.error || "저장하는 중…" : current.touched ? "저장됨" : "고치면 자동으로 저장돼요";
+    $("dState").classList.toggle("bad", !!job?.error);
+  }
+  // 창을 연 사이에 새 내용이 오면, 내가 고치지 않은 칸만 새 내용으로 바꿉니다.
+  function syncDialog() {
+    if (!current) return;
+    if (!students.some((s) => s.id === current.id)) return $("dialog").close();
+    const mine = changes(), now = { ...EMPTY, ...rec(current.id, current.week) };
+    current.before = now;
+    if (!("status" in mine)) { draftStatus = now.status; drawStatus(); }
+    if (!("prayer" in mine) && $("dPrayer").value.trim() !== now.prayer) $("dPrayer").value = now.prayer;
+    if (!("note" in mine) && $("dNote").value.trim() !== now.note) $("dNote").value = now.note;
+  }
+  ["dPrayer", "dNote"].forEach((id) => {
+    $(id).oninput = () => { clearTimeout(typing); typing = setTimeout(commit, 1500); };
+    $(id).onchange = commit; // 입력 칸을 벗어날 때
+  });
+  $("dialog").addEventListener("close", () => { clearTimeout(typing); current = null; });
+  // 저장은 뒤에서 이어지므로 기다리지 않고 닫습니다.
+  function closeDialog() { commit(); $("dialog").close(); }
   $("dClose").onclick = closeDialog;
   $("dialog").addEventListener("cancel", (e) => { e.preventDefault(); closeDialog(); });
   $("recordForm").onsubmit = (e) => e.preventDefault();
   // 다른 앱으로 넘어가면 바로 저장하고, 저장 전에 페이지를 닫으려 하면 물어봅니다.
-  document.addEventListener("visibilitychange", () => { if (document.hidden) { recordSaver.flush(); settingsSaver.flush(); } });
-  window.addEventListener("beforeunload", (e) => { if ((current && Object.keys(changes()).length) || readyProfiles()) e.preventDefault(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { commit(); settingsSaver.flush(); } });
+  window.addEventListener("beforeunload", (e) => { if (dirty() || [...jobs.values()].some((job) => job.error) || readyProfiles()) e.preventDefault(); });
 
   // ---------- 학생 설정 (교역자) ----------
   const options = (values, now, empty, unit = "") => {
@@ -436,7 +511,7 @@
     if (!$("settings").open) return;
     if ((!changedProfiles().length && !$("sName").value.trim()) || confirm("아직 저장하지 못한 내용이 있습니다. 그래도 닫을까요?")) $("settings").close();
   }
-  $("settings").addEventListener("close", () => { settingsSaver.stop(); $("sList").replaceChildren(); });
+  $("settings").addEventListener("close", () => { studentsRev++; settingsSaver.stop(); $("sList").replaceChildren(); });
   $("sClose").onclick = closeSettings;
   $("settings").addEventListener("cancel", (e) => { e.preventDefault(); closeSettings(); });
 
@@ -459,6 +534,10 @@
   window.history.scrollRestoration = "manual"; // 목록을 불러온 뒤 직접 되돌립니다.
   window.addEventListener("pagehide", () => {
     if (!role) return;
+    commit();
+    const unsaved = [...jobs.values()].map((job) => ({ id: job.id, week: job.week, patch: { ...job.sending, ...job.patch } }));
+    try { sessionStorage.setItem(DATA_KEY, JSON.stringify({ code, role, start, weeks, students, records: [...records.values()], unsaved })); }
+    catch { sessionStorage.removeItem(DATA_KEY); } // 저장 공간이 모자라면 다음에 서버에서 불러옵니다.
     const open = current ? ["dialog", current.id]
       : $("digest").open ? ["digest", $("gTabs").querySelector('[aria-pressed="true"]').dataset.digest]
       : $("settings").open ? ["settings"] : null;
@@ -484,6 +563,12 @@
   async function logoutScreenOrResume() {
     const saved = localStorage.getItem(KEY) || sessionStorage.getItem(KEY);
     if (!saved) return logout();
+    const kept = JSON.parse(sessionStorage.getItem(DATA_KEY) || "null");
+    if (kept && kept.code === saved) { // 보던 내용을 바로 보여 주고, 최신 내용은 뒤에서 받습니다.
+      apply(saved, kept); restoreView();
+      kept.unsaved.forEach((job) => save(job.id, job.week, job.patch));
+      return refresh();
+    }
     // 불러오는 동안에는 코드 입력 칸을 숨깁니다.
     $("login").hidden = false; $("loginForm").hidden = true; $("loginError").textContent = "불러오는 중…";
     try { await load(saved); restoreView(); } catch (err) {
