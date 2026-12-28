@@ -18,6 +18,7 @@
   const isDemo = !url;
   const KEY = isDemo ? "inteens-demo" : "inteens-code";
   const WEEK_KEY = "inteens-week"; // 새로고침해도 보던 주를 유지 (그날 하루만)
+  const VIEW_KEY = "inteens-view"; // 열어 둔 창, 필터, 검색어, 스크롤 위치
   const api = isDemo ? window.createDemoApi() : async (action, code, data) => {
     let body;
     try {
@@ -72,12 +73,12 @@
     render();
   }
   function logout(msg = "") {
-    localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); sessionStorage.removeItem(WEEK_KEY);
+    localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); sessionStorage.removeItem(WEEK_KEY); sessionStorage.removeItem(VIEW_KEY);
     code = ""; role = ""; week = 0; students = []; records.clear(); filter = "all"; query = "";
     ["dialog", "digest", "settings"].forEach((id) => { if ($(id).open) $(id).close(); });
     $("gList").replaceChildren(); $("sList").replaceChildren();
     $("dHistory").replaceChildren(); $("list").replaceChildren(); $("filters").replaceChildren(); $("overview").replaceChildren();
-    $("app").hidden = true; $("login").hidden = false;
+    $("app").hidden = true; $("login").hidden = false; $("loginForm").hidden = false;
     $("demoLogin").hidden = !isDemo;
     $("code").value = ""; $("loginError").textContent = msg;
   }
@@ -454,13 +455,39 @@
   closeOnOutside($("digest"), () => $("digest").close());
   closeOnOutside($("settings"), closeSettings);
 
+  // ---------- 새로고침해도 보던 화면 유지 ----------
+  window.history.scrollRestoration = "manual"; // 목록을 불러온 뒤 직접 되돌립니다.
+  window.addEventListener("pagehide", () => {
+    if (!role) return;
+    const open = current ? ["dialog", current.id]
+      : $("digest").open ? ["digest", $("gTabs").querySelector('[aria-pressed="true"]').dataset.digest]
+      : $("settings").open ? ["settings"] : null;
+    const top = open ? $(open[0]).scrollTop : 0;
+    sessionStorage.setItem(VIEW_KEY, JSON.stringify({ role, week, filter, query, scroll: window.scrollY, open, top }));
+  });
+  function restoreView() {
+    const v = JSON.parse(sessionStorage.getItem(VIEW_KEY) || "null");
+    if (!v || v.role !== role || v.week !== week) return; // 날이 바뀌어 다른 주가 열리면 처음 화면으로
+    filter = v.filter; query = v.query;
+    renderAll();
+    window.scrollTo(0, v.scroll);
+    if (!v.open) return;
+    const [kind, value] = v.open;
+    if (kind === "dialog" && students.some((s) => s.id === value)) openDialog(value);
+    if (kind === "digest") openDigest(value);
+    if (kind === "settings") $("openSettings").onclick();
+    $(kind).scrollTop = v.top;
+  }
+
   // ---------- 시작 ----------
   logoutScreenOrResume();
   async function logoutScreenOrResume() {
     const saved = localStorage.getItem(KEY) || sessionStorage.getItem(KEY);
     if (!saved) return logout();
-    $("login").hidden = false; $("loginError").textContent = "불러오는 중…";
-    try { await load(saved); } catch (err) {
+    // 불러오는 동안에는 코드 입력 칸을 숨깁니다.
+    $("login").hidden = false; $("loginForm").hidden = true; $("loginError").textContent = "불러오는 중…";
+    try { await load(saved); restoreView(); } catch (err) {
+      $("loginForm").hidden = false;
       if (err.auth) logout(err.message);
       else $("loginError").textContent = err.message; // 저장된 코드는 유지
     }
